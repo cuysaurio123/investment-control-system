@@ -1,35 +1,40 @@
 """
 daily_metrics.py - Investment Control System daily run.
  
-What this does, step by step:
-1. Pulls live prices for your tickers + benchmark via yfinance
-2. Computes a buy-and-hold drift simulation from your target weights
-   (Portfolio_config.py) over the configured lookback window --
-   this is what produces the "weights evolution" and "dollar allocation
-   evolution" series, since a fixed-weight portfolio drifts on its own
-   as assets move at different rates without rebalancing.
-3. Computes portfolio + benchmark return series
-4. Computes the requested risk/return metrics using your own
-   Investment_tools.py functions
-5. Saves everything to CSV files:
-   - returns_series.csv       (portfolio vs benchmark daily returns, full window - overwritten each run)
-   - weights_evolution.csv    (drifted weight % per asset over time - overwritten each run)
-   - allocation_dollars.csv   (drifted dollar value per asset over time - overwritten each run)
-   - metrics_history.csv      (one row appended per day - this is your growing log)
+This script uses TWO SEPARATE DATE WINDOWS, for two different purposes:
+ 
+1. SINCE-INCEPTION window (PORTFOLIO_INCEPTION_DATE -> today, grows by one
+   day every run). Feeds the performance-tracking outputs:
+   - returns_series.csv / "Returns" tab       (portfolio vs benchmark returns)
+   - weights_evolution.csv / "Weights_Evolution" tab (drifted weight %)
+   - allocation_dollars.csv / "Allocation_Dollars" tab (drifted $ value)
+   These answer "how has my actual portfolio performed since I set these
+   weights?" -- so they must start exactly at inception, not some rolling
+   date that has nothing to do with when the weights were calculated.
+ 
+2. ROLLING window (~253 trading days trailing, from Portfolio_config.py,
+   fixed length that slides forward each day). Feeds ONLY the risk/return
+   metrics:
+   - metrics_history.csv / "Metrics_History" tab (ENC, ENCB, Sharpe, VaR,
+     CVaR, risk contributions, etc. -- one row appended per day)
+   A fixed-length trailing window is used here deliberately, to avoid the
+   non-stationarity bias of estimating volatility/covariance/VaR off a
+   tiny, ever-growing since-inception sample (e.g. only 4 days of data
+   right after setting new weights would give unreliable risk estimates).
  
 Assumptions made (change these if they don't match what you want):
+- PORTFOLIO_INCEPTION_DATE: update this whenever you recalculate/rebalance
+  your target weights in Portfolio_config.py.
 - INITIAL_VALUE: notional starting portfolio value used only to express
-  "allocation evolution in dollars" in real currency units. Change it
-  to match your actual invested amount.
-- ENC, ENCB, and risk contributions are computed on your TARGET weights
-  (Portfolio_config.weights), not the drifted/current weights -- this
-  reflects the risk profile of your intended portfolio design. If you'd
-  rather see these based on today's actual (drifted) allocation, that's
-  an easy swap -- just ask.
+  "allocation evolution in dollars" in real currency units.
+- ENC, ENCB, and risk contributions use your TARGET weights (from
+  Portfolio_config.py) applied to the ROLLING window's asset returns --
+  i.e. "what would this portfolio's risk look like if held at these
+  weights over the last ~253 days," not the drifted/current allocation.
 - Covariance for risk contributions uses Ledoit-Wolf shrinkage (per your
   snippet). The constant-correlation shrinkage estimator (shrinkage_cov)
-  is also computed and saved for comparison, but isn't the one driving
-  the risk contribution numbers.
+  is also computed for comparison, but isn't the one driving the risk
+  contribution numbers.
 """
  
 import os
@@ -45,11 +50,8 @@ from google.oauth2.service_account import Credentials
 import Investment_tools as it
 import Portfolio_config as cfg
  
-# --- Assumptions / local settings (not in Portfolio_config.py) ---
-INITIAL_VALUE = 10_000  # notional starting portfolio value, for the $ allocation view
-OUTPUT_DIR = "."         # change if you want outputs in a subfolder, e.g. "data/"
- 
-# --- Google Sheets settings ---
+# --- Google Sheets settings (these stay here, not config -- they're about
+# HOW results get delivered, not what the portfolio itself is) ---
 GOOGLE_SHEET_ID = "1BM3q4bVwzgfLDo-BYfKyfi-O1j3izU5U5VL9X03YQM4"
 GOOGLE_CREDENTIALS_FILE = "gcp_credentials.json"  # written by the GitHub Actions workflow
 GOOGLE_SCOPES = [
@@ -125,7 +127,16 @@ def compute_drift(prices, tickers, weights_series, initial_value):
  
  
 def compute_metrics(asset_returns, portfolio_returns, weights_series, rf_decimal, ppy, var_level):
-    """Compute all requested scalar metrics using Investment_tools.py functions."""
+    """
+    Compute all requested scalar metrics using Investment_tools.py functions.
+ 
+    IMPORTANT: asset_returns/portfolio_returns here should be the ROLLING
+    ~253-day trailing window (cfg.start_date to cfg.end_date), NOT the
+    since-inception series. A short since-inception sample (a handful of
+    days right after setting new weights) is too small and non-stationary
+    to estimate covariance, VaR, or volatility reliably -- the rolling
+    window exists specifically to avoid that bias.
+    """
  
     # --- Diversification metrics (based on TARGET weights) ---
     enc_val = it.enc(weights_series)
@@ -153,21 +164,21 @@ def compute_metrics(asset_returns, portfolio_returns, weights_series, rf_decimal
  
     metrics = {
         "date": date.today().isoformat(),
-        "ENC": enc_val,
-        "ENCB": encb_val,
-        "annual_return": annual_ret,
-        "annual_volatility": annual_vol,
-        "skewness": skew,
-        "kurtosis": kurt,
-        "cornish_fisher_VaR_5pct": cf_var,
-        "historical_CVaR_5pct": hist_cvar,
-        "sharpe_ratio": sharpe,
-        "diversification_ratio_ENB": diversification_ratio,
-        "risk_free_rate_used": rf_decimal,
+        "ENC": round(enc_val, 4),
+        "ENCB": round(encb_val, 4),
+        "annual_return": round(annual_ret, 6),
+        "annual_volatility": round(annual_vol, 6),
+        "skewness": round(skew, 4),
+        "kurtosis": round(kurt, 4),
+        "cornish_fisher_VaR_5pct": round(cf_var, 6),
+        "historical_CVaR_5pct": round(hist_cvar, 6),
+        "sharpe_ratio": round(sharpe, 4),
+        "diversification_ratio_ENB": round(diversification_ratio, 4),
+        "risk_free_rate_used": round(rf_decimal, 6),
     }
     # Add one column per asset's risk contribution, e.g. "RC_AAPL"
     for ticker, rc in risk_contributions.items():
-        metrics[f"RC_{ticker}"] = rc
+        metrics[f"RC_{ticker}"] = round(rc, 4)
  
     return metrics, covar_lw, covar_shrinkage
  
@@ -175,16 +186,16 @@ def compute_metrics(asset_returns, portfolio_returns, weights_series, rf_decimal
 def save_outputs(portfolio_returns, benchmark_returns, drifted_weights_pct, asset_value, metrics_row):
     # 1. Return series (portfolio vs benchmark) - overwritten with latest window each run
     returns_df = pd.concat([portfolio_returns, benchmark_returns], axis=1).dropna()
-    returns_df.to_csv(os.path.join(OUTPUT_DIR, "returns_series.csv"))
+    returns_df.to_csv(os.path.join(cfg.OUTPUT_DIR, "returns_series.csv"))
  
     # 2. Weights evolution (%) - overwritten with latest window each run
-    drifted_weights_pct.to_csv(os.path.join(OUTPUT_DIR, "weights_evolution.csv"))
+    drifted_weights_pct.to_csv(os.path.join(cfg.OUTPUT_DIR, "weights_evolution.csv"))
  
     # 3. Allocation evolution ($) - overwritten with latest window each run
-    asset_value.to_csv(os.path.join(OUTPUT_DIR, "allocation_dollars.csv"))
+    asset_value.to_csv(os.path.join(cfg.OUTPUT_DIR, "allocation_dollars.csv"))
  
     # 4. Metrics history - appended, one row per day
-    metrics_path = os.path.join(OUTPUT_DIR, "metrics_history.csv")
+    metrics_path = os.path.join(cfg.OUTPUT_DIR, "metrics_history.csv")
     metrics_df = pd.DataFrame([metrics_row])
     file_exists = os.path.isfile(metrics_path)
     metrics_df.to_csv(metrics_path, mode="a", header=not file_exists, index=False)
@@ -231,8 +242,13 @@ def _append_metrics_row(spreadsheet, tab_name, metrics_row):
     except gspread.WorksheetNotFound:
         ws = spreadsheet.add_worksheet(title=tab_name, rows="1000", cols=str(len(metrics_row) + 5))
  
-    existing_values = ws.get_all_values()
-    if not existing_values:
+    # NOTE: on a freshly created worksheet, get_all_values() returns a full
+    # grid of blank-string rows (sized to the rows= we requested), which is
+    # never "empty" in a boolean sense -- that silently skipped the header
+    # write before. Checking cell A1 specifically is the reliable way to
+    # detect a genuinely blank sheet.
+    header_cell = ws.acell("A1").value
+    if not header_cell:
         ws.append_row(list(metrics_row.keys()))
  
     ws.append_row([str(v) for v in metrics_row.values()])
@@ -268,29 +284,59 @@ def main():
     weights_series = cfg.weights_SERIES
     rf_decimal = get_risk_free_rate()
  
-    prices = fetch_prices(cfg.tickers, cfg.benchmark, cfg.start_date, cfg.end_date)
+    inception_date = pd.Timestamp(cfg.PORTFOLIO_INCEPTION_DATE)
+    rolling_start_date = pd.Timestamp(cfg.start_date)
  
-    asset_returns, portfolio_returns, drifted_weights_pct, asset_value = compute_drift(
-        prices, cfg.tickers, weights_series, INITIAL_VALUE
-    )
-    benchmark_returns = prices[cfg.benchmark].pct_change().dropna()
-    benchmark_returns.name = "benchmark"
+    # Fetch far back enough to cover BOTH windows in one call: whichever
+    # started earlier -- the fixed rolling lookback, or your portfolio's
+    # actual inception date (in case inception is more than ~253 days ago).
+    fetch_start_date = min(inception_date, rolling_start_date).strftime("%Y-%m-%d")
+    prices = fetch_prices(cfg.tickers, cfg.benchmark, fetch_start_date, cfg.end_date)
+ 
+    # --- Window 1: ROLLING (fixed ~253-day trailing length) ---
+    # Used only for risk/return METRICS (Tab 4). A fixed-length trailing
+    # window avoids the non-stationarity bias of estimating volatility/VaR/
+    # covariance off a tiny, ever-growing since-inception sample.
+    prices_rolling = prices.loc[rolling_start_date:]
+    rolling_asset_returns = prices_rolling[cfg.tickers].pct_change().dropna()
+    rolling_portfolio_returns = rolling_asset_returns.dot(weights_series.reindex(cfg.tickers))
+    rolling_portfolio_returns.name = "portfolio_rolling"
  
     metrics_row, covar_lw, covar_shrinkage = compute_metrics(
-        asset_returns, portfolio_returns, weights_series, rf_decimal, cfg.ppy, cfg.VaR_level
+        rolling_asset_returns, rolling_portfolio_returns, weights_series, rf_decimal, cfg.ppy, cfg.VaR_level
     )
  
-    save_outputs(portfolio_returns, benchmark_returns, drifted_weights_pct, asset_value, metrics_row)
+    # --- Window 2: SINCE INCEPTION (grows by one day every run) ---
+    # Used for the actual performance-tracking views: Returns,
+    # Weights_Evolution, Allocation_Dollars. This reflects what your real
+    # portfolio has actually done since you set these target weights.
+    prices_since_inception = prices.loc[inception_date:]
+    _, portfolio_returns_si, drifted_weights_pct, asset_value = compute_drift(
+        prices_since_inception, cfg.tickers, weights_series, cfg.INITIAL_VALUE
+    )
+    benchmark_returns_si = prices_since_inception[cfg.benchmark].pct_change().dropna()
+    benchmark_returns_si.name = "benchmark"
  
-    returns_df = pd.concat([portfolio_returns, benchmark_returns], axis=1).dropna()
+    # Round the tracking views for readability (6dp for returns, 2dp for
+    # weights/dollars -- these get displayed directly, unlike raw returns).
+    portfolio_returns_si = portfolio_returns_si.round(6)
+    benchmark_returns_si = benchmark_returns_si.round(6)
+    drifted_weights_pct = drifted_weights_pct.round(2)
+    asset_value = asset_value.round(2)
+ 
+    save_outputs(portfolio_returns_si, benchmark_returns_si, drifted_weights_pct, asset_value, metrics_row)
+ 
+    returns_df = pd.concat([portfolio_returns_si, benchmark_returns_si], axis=1).dropna()
     push_to_google_sheets(returns_df, drifted_weights_pct, asset_value, metrics_row)
  
-    print("\n--- Today's metrics ---")
+    print("\n--- Today's metrics (rolling ~253-day window) ---")
     for k, v in metrics_row.items():
         if isinstance(v, float):
             print(f"{k}: {v:.4f}")
         else:
             print(f"{k}: {v}")
+    print(f"\nSince-inception tracking window: {cfg.PORTFOLIO_INCEPTION_DATE} -> {cfg.end_date} "
+          f"({len(returns_df)} trading days so far)")
  
  
 if __name__ == "__main__":
