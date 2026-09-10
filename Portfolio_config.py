@@ -43,7 +43,7 @@ url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS10&cosd={start}&co
 df = pd.read_csv(url, index_col='observation_date', parse_dates=True, na_values='.')
 df.dropna(inplace=True)
  
-rf = df.tail(1).values/100
+rf = df.iloc[-1,:].values/100
  
 # CVaR/VaR_level
  
@@ -55,7 +55,7 @@ ppy= 252
  
 # Notional starting portfolio value, used only to express "allocation
 # evolution in dollars" in real currency units.
-INITIAL_VALUE = 10_000
+INITIAL_VALUE = 600
  
 # Where daily_metrics.py writes its CSV outputs. "." means the same folder
 # as the script itself.
