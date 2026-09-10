@@ -163,7 +163,7 @@ def compute_metrics(asset_returns, portfolio_returns, weights_series, rf_decimal
     sharpe = it.sharpe_ratio(portfolio_returns, rf_decimal, ppy)
  
     metrics = {
-        "date": date.today().isoformat(),
+        "Date": date.today().isoformat(),
         "ENC": round(enc_val, 4),
         "ENCB": round(encb_val, 4),
         "annual_return": round(annual_ret, 6),
@@ -183,9 +183,8 @@ def compute_metrics(asset_returns, portfolio_returns, weights_series, rf_decimal
     return metrics, covar_lw, covar_shrinkage
  
  
-def save_outputs(portfolio_returns, benchmark_returns, drifted_weights_pct, asset_value, metrics_row):
-    # 1. Return series (portfolio vs benchmark) - overwritten with latest window each run
-    returns_df = pd.concat([portfolio_returns, benchmark_returns], axis=1).dropna()
+def save_outputs(returns_df, drifted_weights_pct, asset_value, metrics_row):
+    # 1. Return series (portfolio vs benchmark + cumulative growth) - overwritten with latest window each run
     returns_df.to_csv(os.path.join(cfg.OUTPUT_DIR, "returns_series.csv"))
  
     # 2. Weights evolution (%) - overwritten with latest window each run
@@ -324,9 +323,16 @@ def main():
     drifted_weights_pct = drifted_weights_pct.round(2)
     asset_value = asset_value.round(2)
  
-    save_outputs(portfolio_returns_si, benchmark_returns_si, drifted_weights_pct, asset_value, metrics_row)
- 
     returns_df = pd.concat([portfolio_returns_si, benchmark_returns_si], axis=1).dropna()
+ 
+    # Compound growth: how $1 invested at inception would have grown, for
+    # portfolio and benchmark separately. This compounds the (rounded)
+    # daily returns above, e.g. 1.0523 means +5.23% cumulative since inception.
+    returns_df["portfolio_cumulative_growth"] = (1 + returns_df["portfolio"]).cumprod().round(6)
+    returns_df["benchmark_cumulative_growth"] = (1 + returns_df["benchmark"]).cumprod().round(6)
+ 
+    save_outputs(returns_df, drifted_weights_pct, asset_value, metrics_row)
+ 
     push_to_google_sheets(returns_df, drifted_weights_pct, asset_value, metrics_row)
  
     print("\n--- Today's metrics (rolling ~253-day window) ---")
